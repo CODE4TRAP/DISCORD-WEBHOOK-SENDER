@@ -1,0 +1,12 @@
+{
+  "name": "webhook-console-js",
+  "version": "1.0.0",
+  "description": "Discord Webhook Console Control in JavaScript",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": ["discord", "webhook", "console", "embed"],
+  "author": "@CODE4TRAP",
+  "license": "ISC"
+}
