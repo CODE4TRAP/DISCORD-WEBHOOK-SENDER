@@ -25,14 +25,93 @@ def load_json_file(file_path):
         print(f"[ERROR] FAILED TO PARSE '{file_path}': {e}")
         return None
 
+def extract_image_urls(data):
+    """Extract list of image URLs from config dictionary, supporting strings (single or space/newline/comma separated) or lists."""
+    if not data:
+        return []
+    raw_sources = []
+    for key in ["image_urls", "images", "image_url"]:
+        val = data.get(key)
+        if val:
+            if isinstance(val, list):
+                raw_sources.extend(val)
+            elif isinstance(val, str):
+                raw_sources.append(val)
+    
+    clean_urls = []
+    for item in raw_sources:
+        if isinstance(item, str):
+            parts = item.replace('\r\n', ' ').replace('\n', ' ').replace(',', ' ').split()
+            for part in parts:
+                p = part.strip()
+                if p and p not in clean_urls:
+                    clean_urls.append(p)
+    return clean_urls[:10]
+
+def build_v2_components(cfg):
+    """Build Discord Components V2 payload using Containers (17), TextDisplay (10), and Separators (14)."""
+    if not cfg:
+        return []
+    if "components" in cfg and isinstance(cfg["components"], list):
+        return cfg["components"]
+        
+    container_components = []
+    
+    # 1. Title
+    title = cfg.get("title", "").strip()
+    if title:
+        title_content = title if title.startswith("#") else f"# {title}"
+        container_components.append({"type": 10, "content": title_content})
+        container_components.append({"type": 14, "divider": True, "spacing": 1})
+        
+    # 2. Description (split into blocks with separators)
+    description = cfg.get("description", "").strip()
+    if description:
+        sections = [s.strip() for s in description.split("\n\n") if s.strip()]
+        for sec in sections:
+            container_components.append({"type": 10, "content": sec})
+            container_components.append({"type": 14, "divider": True, "spacing": 1})
+            
+    # 3. Images (Markdown inside TextDisplay - Type 10)
+    image_urls = extract_image_urls(cfg)
+    if image_urls:
+        img_markdown = " ".join([f"![image]({u})" for u in image_urls])
+        container_components.append({"type": 10, "content": img_markdown})
+        container_components.append({"type": 14, "divider": True, "spacing": 1})
+        
+    # 4. Footer
+    footer = cfg.get("footer", "").strip()
+    if footer:
+        footer_content = footer if footer.startswith("-#") else f"-# {footer}"
+        container_components.append({"type": 10, "content": footer_content})
+        container_components.append({"type": 14, "divider": True, "spacing": 1})
+
+    # Remove trailing separator
+    if container_components and container_components[-1].get("type") == 14:
+        container_components.pop()
+        
+    # Omit accent_color so there is NO side bar embed color!
+    container = {
+        "type": 17,
+        "components": container_components
+    }
+    
+    return [container]
+
 def send_webhook(webhook_url, payload):
     if not webhook_url or "YOUR_DISCORD_WEBHOOK_URL_HERE" in webhook_url:
         print("\n[ERROR] WEBHOOK URL IS NOT CONFIGURED! PLEASE SET `webhook_url` IN config.json.")
         return
 
+    # Automatically append with_components=true when using components V2
+    target_url = webhook_url
+    if payload.get("flags") == 32768 or "components" in payload:
+        if "with_components=true" not in target_url:
+            target_url += ("&" if "?" in target_url else "?") + "with_components=true"
+
     data = json.dumps(payload).encode('utf-8')
     req = urllib.request.Request(
-        webhook_url,
+        target_url,
         data=data,
         headers={
             'Content-Type': 'application/json',
@@ -80,10 +159,11 @@ def main():
         print("PLEASE CHOOSE AN OPTION:")
         print("  [1] SEND MSG FROM MESSAGE.JSON IN SIMPLE TEXT")
         print("  [2] SEND MSG FROM MESSAGE.JSON IN EMBED")
+        print("  [3] SEND MSG FROM MESSAGE.JSON IN COMPONENTS V2 (CONTAINER & SEPARATORS)")
         print("  [0] EXIT")
         print("-----------------------------------------------------")
         
-        choice = input("ENTER OPTION (1 / 2 / 0): ").strip()
+        choice = input("ENTER OPTION (1 / 2 / 3 / 0): ").strip()
         
         if choice == "1":
             print("\n[ACTION] SENDING SIMPLE TEXT MESSAGE...")
@@ -95,7 +175,14 @@ def main():
             if simple_data.get("avatar_url"):
                 payload["avatar_url"] = simple_data["avatar_url"]
                 
-            payload["content"] = simple_data.get("content", "")
+            content = simple_data.get("content", "")
+            image_urls = extract_image_urls(simple_data)
+            if image_urls:
+                extra_urls = [u for u in image_urls if u not in content]
+                if extra_urls:
+                    content = (content + "\n" + "\n".join(extra_urls)).strip()
+                    
+            payload["content"] = content
             
             send_webhook(webhook_url, payload)
             input("\nPRESS ENTER TO REFRESH CONSOLE...")
@@ -105,16 +192,21 @@ def main():
             embed_data = message_data.get("embed_message", message_data)
             embed_cfg = embed_data.get("embed", embed_data)
             
+            color_str = str(embed_cfg.get("color", "")).strip()
             embed = {
                 "title": embed_cfg.get("title", ""),
-                "description": embed_cfg.get("description", ""),
-                "color": hex_to_int(embed_cfg.get("color", "#FFFFFF"))
+                "description": embed_cfg.get("description", "")
             }
+            if color_str and color_str.lower() not in ["none", "transparent", "0", "false"]:
+                embed["color"] = hex_to_int(color_str)
             
-            # SET EMBEDDED IMAGE OBJECT INSTEAD OF DUMPING RAW URL TEXT
-            image_url = embed_cfg.get("image_url", "").strip()
-            if image_url:
-                embed["image"] = {"url": image_url}
+            embed_link = embed_cfg.get("url", "").strip()
+            if embed_link:
+                embed["url"] = embed_link
+                
+            image_urls = extract_image_urls(embed_cfg)
+            if image_urls:
+                embed["image"] = {"url": image_urls[0]}
                 
             thumbnail_url = embed_cfg.get("thumbnail_url", "").strip()
             if thumbnail_url:
@@ -127,8 +219,15 @@ def main():
                 if footer_text: embed["footer"]["text"] = footer_text
                 if footer_icon: embed["footer"]["icon_url"] = footer_icon
                 
+            embeds = [embed]
+            for extra_url in image_urls[1:10]:
+                extra_embed = {"image": {"url": extra_url}}
+                if embed_link:
+                    extra_embed["url"] = embed_link
+                embeds.append(extra_embed)
+                
             payload = {
-                "embeds": [embed]
+                "embeds": embeds
             }
             
             if embed_data.get("username"):
@@ -137,6 +236,26 @@ def main():
                 payload["avatar_url"] = embed_data["avatar_url"]
             if embed_data.get("content"):
                 payload["content"] = embed_data["content"]
+                
+            send_webhook(webhook_url, payload)
+            input("\nPRESS ENTER TO REFRESH CONSOLE...")
+            
+        elif choice == "3":
+            print("\n[ACTION] SENDING COMPONENTS V2 MESSAGE (CONTAINER & SEPARATORS)...")
+            comp_data = message_data.get("components_v2", message_data.get("embed_message", message_data))
+            comp_cfg = comp_data.get("embed", comp_data)
+            
+            components = build_v2_components(comp_cfg)
+            
+            payload = {
+                "flags": 32768,
+                "components": components
+            }
+            
+            if comp_data.get("username"):
+                payload["username"] = comp_data["username"]
+            if comp_data.get("avatar_url"):
+                payload["avatar_url"] = comp_data["avatar_url"]
                 
             send_webhook(webhook_url, payload)
             input("\nPRESS ENTER TO REFRESH CONSOLE...")
