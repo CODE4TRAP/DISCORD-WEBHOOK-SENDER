@@ -48,54 +48,89 @@ def extract_image_urls(data):
                     clean_urls.append(p)
     return clean_urls[:10]
 
+MAX_CONTAINER_CHILDREN = 39   # Discord allows 40 total components per message; container itself is 1
+MAX_TEXT_LENGTH = 4000        # Discord TextDisplay (type 10) content limit
+
+
+def _split_text(text, max_len=MAX_TEXT_LENGTH):
+    """Split text into chunks that fit within Discord's TextDisplay content limit."""
+    if len(text) <= max_len:
+        return [text]
+    chunks = []
+    while text:
+        if len(text) <= max_len:
+            chunks.append(text)
+            break
+        # Try to split on a newline boundary near the limit
+        split_pos = text.rfind('\n', 0, max_len)
+        if split_pos == -1:
+            split_pos = max_len
+        chunks.append(text[:split_pos].rstrip())
+        text = text[split_pos:].lstrip('\n')
+    return chunks
+
+
 def build_v2_components(cfg):
     """Build Discord Components V2 payload using Containers (17), TextDisplay (10), and Separators (14)."""
     if not cfg:
         return []
     if "components" in cfg and isinstance(cfg["components"], list):
         return cfg["components"]
-        
+
     container_components = []
-    
+
+    def add_text(content):
+        """Add text as one or more TextDisplay blocks, splitting if over the 4000-char limit."""
+        for chunk in _split_text(content):
+            if len(container_components) >= MAX_CONTAINER_CHILDREN:
+                return
+            container_components.append({"type": 10, "content": chunk})
+
+    def add_separator():
+        if len(container_components) < MAX_CONTAINER_CHILDREN:
+            container_components.append({"type": 14, "divider": True, "spacing": 1})
+
     # 1. Title
     title = cfg.get("title", "").strip()
     if title:
         title_content = title if title.startswith("#") else f"# {title}"
-        container_components.append({"type": 10, "content": title_content})
-        container_components.append({"type": 14, "divider": True, "spacing": 1})
-        
+        add_text(title_content)
+        add_separator()
+
     # 2. Description (split into blocks with separators)
     description = cfg.get("description", "").strip()
     if description:
         sections = [s.strip() for s in description.split("\n\n") if s.strip()]
         for sec in sections:
-            container_components.append({"type": 10, "content": sec})
-            container_components.append({"type": 14, "divider": True, "spacing": 1})
-            
+            if len(container_components) >= MAX_CONTAINER_CHILDREN:
+                break
+            add_text(sec)
+            add_separator()
+
     # 3. Images (Markdown inside TextDisplay - Type 10)
     image_urls = extract_image_urls(cfg)
     if image_urls:
         img_markdown = " ".join([f"![image]({u})" for u in image_urls])
-        container_components.append({"type": 10, "content": img_markdown})
-        container_components.append({"type": 14, "divider": True, "spacing": 1})
-        
+        add_text(img_markdown)
+        add_separator()
+
     # 4. Footer
     footer = cfg.get("footer", "").strip()
     if footer:
         footer_content = footer if footer.startswith("-#") else f"-# {footer}"
-        container_components.append({"type": 10, "content": footer_content})
-        container_components.append({"type": 14, "divider": True, "spacing": 1})
+        add_text(footer_content)
+        add_separator()
 
     # Remove trailing separator
     if container_components and container_components[-1].get("type") == 14:
         container_components.pop()
-        
+
     # Omit accent_color so there is NO side bar embed color!
     container = {
         "type": 17,
         "components": container_components
     }
-    
+
     return [container]
 
 def send_webhook(webhook_url, payload):
